@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>AI Budget Planner</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600&family=DM+Mono:wght@400;500&family=Playfair+Display:wght@700&display=swap" rel="stylesheet"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0a0f0d; color: #e8f5ee; font-family: 'DM Sans', sans-serif; }
+  input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance: none; }
+  input[type=number] { -moz-appearance: textfield; }
+  @keyframes slide { 0%{transform:translateX(-100%)} 100%{transform:translateX(600%)} }
+  @keyframes fadeIn { from{opacity:0;transform:translateY(16px)} to{opacity:1;transform:translateY(0)} }
+  .tip-card { animation: fadeIn 0.4s ease forwards; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useRef } = React;
+
+const COLORS = {
+  bg: "#0a0f0d", surface: "#111a15", card: "#152019", border: "#1e3028",
+  accent: "#00e87a", accentDim: "#00b85f", accentGlow: "rgba(0,232,122,0.15)",
+  warn: "#f5a623", danger: "#ff4f4f", text: "#e8f5ee", muted: "#6b8f7a",
+};
+
+const CATEGORIES = [
+  { label: "Housing", icon: "🏠" }, { label: "Food", icon: "🍔" },
+  { label: "Transport", icon: "🚗" }, { label: "Entertainment", icon: "🎬" },
+  { label: "Health", icon: "💊" }, { label: "Shopping", icon: "🛍️" },
+  { label: "Utilities", icon: "💡" }, { label: "Other", icon: "📦" },
+];
+
+function formatINR(n) {
+  if (!n && n !== 0) return "₹0";
+  return "₹" + Number(n).toLocaleString("en-IN");
+}
+
+function Donut({ spent, total }) {
+  const pct = total > 0 ? Math.min(spent / total, 1) : 0;
+  const r = 54, circ = 2 * Math.PI * r, dash = pct * circ;
+  const color = pct > 0.9 ? COLORS.danger : pct > 0.7 ? COLORS.warn : COLORS.accent;
+  return (
+    <svg width="140" height="140" viewBox="0 0 140 140">
+      <circle cx="70" cy="70" r={r} fill="none" stroke={COLORS.border} strokeWidth="14"/>
+      <circle cx="70" cy="70" r={r} fill="none" stroke={color} strokeWidth="14"
+        strokeDasharray={`${dash} ${circ}`} strokeLinecap="round"
+        transform="rotate(-90 70 70)" style={{transition:"stroke-dasharray 0.8s ease,stroke 0.4s"}}/>
+      <text x="70" y="66" textAnchor="middle" fill={color} fontSize="17" fontWeight="bold" fontFamily="'DM Mono',monospace">{Math.round(pct*100)}%</text>
+      <text x="70" y="84" textAnchor="middle" fill={COLORS.muted} fontSize="11" fontFamily="'DM Mono',monospace">used</text>
+    </svg>
+  );
+}
+
+function Tag({ color, label }) {
+  return <span style={{background:color+"22",color,border:`1px solid ${color}55`,borderRadius:6,padding:"2px 10px",fontSize:12,fontFamily:"'DM Mono',monospace"}}>{label}</span>;
+}
+
+function App() {
+  const [step, setStep] = useState("form");
+  const [income, setIncome] = useState("");
+  const [savingsGoal, setSavingsGoal] = useState("");
+  const [expenses, setExpenses] = useState(CATEGORIES.map(c => ({...c, amount:""})));
+  const [aiTips, setAiTips] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const resultRef = useRef(null);
+
+  const totalExpenses = expenses.reduce((s,e) => s + (parseFloat(e.amount)||0), 0);
+  const remaining = (parseFloat(income)||0) - totalExpenses;
+  const goal = parseFloat(savingsGoal)||0;
+  const surplus = remaining - goal;
+
+  function updateExpense(idx, val) {
+    setExpenses(prev => prev.map((e,i) => i===idx ? {...e,amount:val} : e));
+  }
+
+  async function handleAnalyze() {
+    if (!income) { setError("Please enter your monthly income."); return; }
+    setError(""); setLoading(true); setStep("result");
+    setTimeout(() => resultRef.current?.scrollIntoView({behavior:"smooth"}), 100);
+
+    const expBreakdown = expenses.filter(e => parseFloat(e.amount)>0)
+      .map(e => `${e.icon} ${e.label}: ₹${e.amount}`).join(", ");
+
+    const prompt = `You are a friendly personal finance coach helping someone in India manage their budget.
+Monthly Income: ₹${income}
+Total Expenses: ₹${totalExpenses.toFixed(0)}
+Remaining after expenses: ₹${remaining.toFixed(0)}
+Savings Goal: ₹${goal||"Not set"}
+Expense Breakdown: ${expBreakdown||"No breakdown provided"}
+
+Give 4-5 specific, actionable, and encouraging tips. Be conversational, use Indian context (UPI, SIP, FD, etc). Format as JSON array, each object with:
+- "tip": short title (4-6 words)
+- "detail": 1-2 sentence explanation
+- "impact": "High", "Medium", or "Low"
+- "emoji": relevant emoji
+
+Respond ONLY with the JSON array, no markdown, no extra text.`;
+
+    try {
+      const res = await fetch("https://api.anthropic.com/v1/messages", {
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({
+          model:"claude-sonnet-4-20250514", max_tokens:1000,
+          messages:[{role:"user",content:prompt}]
+        })
+      });
+      const data = await res.json();
+      const raw = data.content?.find(b=>b.type==="text")?.text||"[]";
+      setAiTips(JSON.parse(raw));
+    } catch(e) {
+      setAiTips([{tip:"Couldn't load tips",detail:"Something went wrong. Please try again.",impact:"Low",emoji:"⚠️"}]);
+    }
+    setLoading(false);
+  }
+
+  const impactColor = {High:COLORS.accent, Medium:COLORS.warn, Low:COLORS.muted};
+
+  const inputStyle = {
+    width:"100%", background:COLORS.card, border:`1px solid ${COLORS.border}`,
+    borderRadius:10, padding:"12px 14px", color:COLORS.text, fontSize:16,
+    outline:"none", fontFamily:"'DM Mono',monospace"
+  };
+
+  return (
+    <div style={{minHeight:"100vh",background:COLORS.bg,color:COLORS.text,fontFamily:"'DM Sans',sans-serif",paddingBottom:60}}>
+      {/* Header */}
+      <div style={{background:`linear-gradient(135deg,${COLORS.surface},${COLORS.card})`,borderBottom:`1px solid ${COLORS.border}`,padding:"32px 24px 28px",textAlign:"center"}}>
+        <div style={{fontSize:13,letterSpacing:4,color:COLORS.accent,fontFamily:"'DM Mono',monospace",marginBottom:10}}>HACKONOMICS 2026 · AI TOOL</div>
+        <h1 style={{margin:0,fontSize:"clamp(28px,6vw,44px)",fontFamily:"'Playfair Display',serif",background:`linear-gradient(135deg,${COLORS.text},${COLORS.accent})`,WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent"}}>Budget Planner</h1>
+        <p style={{color:COLORS.muted,margin:"10px 0 0",fontSize:15}}>Enter your finances · Get AI-powered saving tips</p>
+      </div>
+
+      <div style={{maxWidth:720,margin:"0 auto",padding:"0 16px"}}>
+
+        {/* Income & Goal */}
+        <div style={{background:COLORS.surface,border:`1px solid ${COLORS.border}`,borderRadius:16,padding:24,marginTop:28}}>
+          <h2 style={{margin:"0 0 20px",fontSize:16,color:COLORS.accent,fontFamily:"'DM Mono',monospace",letterSpacing:1}}>01 · INCOME & GOAL</h2>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16}}>
+            {[{label:"Monthly Income (₹)",val:income,set:setIncome,ph:"e.g. 50000"},{label:"Savings Goal (₹)",val:savingsGoal,set:setSavingsGoal,ph:"e.g. 10000"}].map(({label,val,set,ph})=>(
+              <div key={label}>
+                <label style={{fontSize:12,color:COLORS.muted,display:"block",marginBottom:6,fontFamily:"'DM Mono',monospace"}}>{label}</label>
+                <input type="number" value={val} onChange={e=>set(e.target.value)} placeholder={ph} style={inputStyle}
+                  onFocus={e=>e.target.style.borderColor=COLORS.accent}
+                  onBlur={e=>e.target.style.borderColor=COLORS.border}/>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Expenses */}
+        <div style={{background:COLORS.surface,border:`1px solid ${COLORS.border}`,borderRadius:16,padding:24,marginTop:16}}>
+          <h2 style={{margin:"0 0 20px",fontSize:16,color:COLORS.accent,fontFamily:"'DM Mono',monospace",letterSpacing:1}}>02 · MONTHLY EXPENSES</h2>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(200px,1fr))",gap:12}}>
+            {expenses.map((exp,i)=>(
+              <div key={exp.label} style={{background:COLORS.card,border:`1px solid ${COLORS.border}`,borderRadius:12,padding:"14px 14px 12px"}}>
+                <label style={{fontSize:13,color:COLORS.muted,display:"flex",alignItems:"center",gap:6,marginBottom:8}}>
+                  <span>{exp.icon}</span>{exp.label}
+                </label>
+                <input type="number" value={exp.amount} onChange={e=>updateExpense(i,e.target.value)} placeholder="₹0"
+                  style={{...inputStyle,background:COLORS.bg}}
+                  onFocus={e=>e.target.style.borderColor=COLORS.accent}
+                  onBlur={e=>e.target.style.borderColor=COLORS.border}/>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Live Summary */}
+        {income && (
+          <div style={{background:COLORS.surface,border:`1px solid ${COLORS.border}`,borderRadius:16,padding:24,marginTop:16,display:"flex",alignItems:"center",gap:28,flexWrap:"wrap"}}>
+            <Donut spent={totalExpenses} total={parseFloat(income)||1}/>
+            <div style={{flex:1,minWidth:200}}>
+              <h2 style={{margin:"0 0 14px",fontSize:16,color:COLORS.accent,fontFamily:"'DM Mono',monospace",letterSpacing:1}}>03 · LIVE SUMMARY</h2>
+              {[
+                {label:"Income",val:formatINR(income),color:COLORS.text},
+                {label:"Total Expenses",val:formatINR(totalExpenses),color:COLORS.warn},
+                {label:"Remaining",val:formatINR(remaining),color:remaining>=0?COLORS.accent:COLORS.danger},
+                ...(goal?[{label:"After Savings Goal",val:formatINR(surplus),color:surplus>=0?COLORS.accent:COLORS.danger}]:[])
+              ].map(row=>(
+                <div key={row.label} style={{display:"flex",justifyContent:"space-between",padding:"6px 0",borderBottom:`1px solid ${COLORS.border}`}}>
+                  <span style={{color:COLORS.muted,fontSize:14}}>{row.label}</span>
+                  <span style={{color:row.color,fontFamily:"'DM Mono',monospace",fontWeight:600}}>{row.val}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {error && <div style={{color:COLORS.danger,textAlign:"center",marginTop:12,fontSize:14}}>{error}</div>}
+
+        <button onClick={handleAnalyze} style={{
+          width:"100%",marginTop:20,padding:18,
+          background:`linear-gradient(135deg,${COLORS.accent},${COLORS.accentDim})`,
+          border:"none",borderRadius:14,color:"#0a0f0d",fontSize:17,fontWeight:700,
+          cursor:"pointer",fontFamily:"'DM Sans',sans-serif",letterSpacing:0.5,
+          boxShadow:`0 0 30px ${COLORS.accentGlow}`
+        }}>
+          ✨ Analyze & Get AI Saving Tips
+        </button>
+
+        {/* Results */}
+        {step==="result" && (
+          <div ref={resultRef} style={{background:COLORS.surface,border:`1px solid ${COLORS.border}`,borderRadius:16,padding:24,marginTop:24}}>
+            <h2 style={{margin:"0 0 20px",fontSize:16,color:COLORS.accent,fontFamily:"'DM Mono',monospace",letterSpacing:1}}>04 · AI SAVING TIPS</h2>
+            {loading ? (
+              <div style={{textAlign:"center",padding:"40px 0"}}>
+                <div style={{fontSize:32,marginBottom:12}}>🤖</div>
+                <div style={{color:COLORS.muted,fontFamily:"'DM Mono',monospace",fontSize:14}}>Analyzing your finances...</div>
+                <div style={{width:200,height:3,background:COLORS.border,borderRadius:4,margin:"16px auto 0",overflow:"hidden"}}>
+                  <div style={{height:"100%",width:"40%",background:COLORS.accent,borderRadius:4,animation:"slide 1.2s ease-in-out infinite"}}/>
+                </div>
+              </div>
+            ) : Array.isArray(aiTips) ? (
+              <div style={{display:"flex",flexDirection:"column",gap:14}}>
+                {aiTips.map((tip,i)=>(
+                  <div key={i} className="tip-card" style={{
+                    background:COLORS.card,border:`1px solid ${COLORS.border}`,
+                    borderRadius:12,padding:18,borderLeft:`3px solid ${impactColor[tip.impact]||COLORS.muted}`,
+                    animationDelay:`${i*0.1}s`
+                  }}>
+                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+                      <span style={{fontWeight:600,fontSize:15}}>{tip.emoji} {tip.tip}</span>
+                      <Tag color={impactColor[tip.impact]||COLORS.muted} label={tip.impact+" Impact"}/>
+                    </div>
+                    <p style={{margin:0,color:COLORS.muted,fontSize:14,lineHeight:1.6}}>{tip.detail}</p>
+                  </div>
+                ))}
+              </div>
+            ) : <p style={{color:COLORS.muted}}>{String(aiTips)}</p>}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
